@@ -1,0 +1,666 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>I love u my BSF Nousa — Threaded Heart</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <style>
+    /* Use Inter font family and keep full-viewport dark styling */
+    @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700;800&display=swap');
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      background-color: #050507;
+      color: #f9fafb;
+      font-family: 'Inter', sans-serif;
+      overflow: hidden;
+      user-select: none;
+    }
+
+    canvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+    }
+  </style>
+</head>
+<body class="bg-[#050507] text-white antialiased relative">
+  <!-- Layer A: Backmost Canvas for translucent drifting pink hearts -->
+  <canvas
+    id="bgHeartsCanvas"
+    aria-hidden="true"
+    class="fixed inset-0 z-0 pointer-events-none"
+  ></canvas>
+
+  <!-- Layer B: Subtle Gaussian blur overlay diffusing the background hearts -->
+  <div
+    aria-hidden="true"
+    class="fixed inset-0 z-[1] pointer-events-none bg-[#050507]/20 backdrop-blur-[5px]"
+  ></div>
+
+  <!-- Layer C: Crisp glowing white dot meteors moving in the opposite direction -->
+  <canvas
+    id="meteorsCanvas"
+    aria-hidden="true"
+    class="fixed inset-0 z-[2] pointer-events-none"
+  ></canvas>
+
+  <!-- Foreground Layer: Main progressive threaded pink heart & title text -->
+  <canvas
+    id="heartCanvas"
+    aria-label="Threaded pink heart animation"
+    class="fixed inset-0 z-[3]"
+  ></canvas>
+
+  <!-- Subtle bottom-center controls -->
+  <div class="pointer-events-none fixed inset-x-0 bottom-5 z-10 flex justify-center px-4">
+    <div class="pointer-events-auto flex flex-wrap items-center justify-center gap-2 sm:gap-3 rounded-2xl bg-neutral-900/75 px-3.5 py-2.5 backdrop-blur-md border border-white/10 shadow-2xl">
+      <button
+        id="replayBtn"
+        type="button"
+        class="inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-pink-500 to-rose-600 px-4 py-2 text-sm font-semibold text-white shadow-lg shadow-rose-950/50 transition hover:brightness-110 active:scale-95 focus:outline-none focus:ring-2 focus:ring-pink-400"
+      >
+        <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" />
+          <path d="M3 3v5h5" />
+        </svg>
+        <span>Replay</span>
+      </button>
+
+      <button
+        id="pauseBtn"
+        type="button"
+        class="inline-flex items-center gap-1.5 rounded-xl bg-white/10 px-3.5 py-2 text-sm font-medium text-neutral-100 transition hover:bg-white/15 active:scale-95 focus:outline-none focus:ring-2 focus:ring-white/30"
+      >
+        <span id="pauseLabel">Pause</span>
+      </button>
+
+      <button
+        id="speedBtn"
+        type="button"
+        class="inline-flex items-center gap-1.5 rounded-xl bg-white/10 px-3.5 py-2 text-sm font-medium text-neutral-100 transition hover:bg-white/15 active:scale-95 focus:outline-none focus:ring-2 focus:ring-white/30"
+        title="Toggle animation speed"
+      >
+        <span>Speed:</span>
+        <span id="speedLabel" class="font-semibold text-pink-300">1x</span>
+      </button>
+    </div>
+  </div>
+
+  <!-- Non-blocking status toast for edge cases -->
+  <div
+    id="statusBox"
+    role="status"
+    aria-live="polite"
+    class="hidden fixed top-4 left-1/2 -translate-x-1/2 z-20 rounded-xl bg-neutral-900/90 border border-rose-500/40 px-4 py-2 text-xs sm:text-sm text-rose-200 shadow-lg"
+  ></div>
+
+  <script>
+    /**
+     * Threaded Pink Heart Canvas Animation
+     * Replicates the parametric heart curve with 420 radial threads, 12 segments each,
+     * pink-to-deep-rose gradient, random inner lengths, and animated title text above,
+     * layered over blurred drifting pink hearts and opposite-moving white dot meteors.
+     */
+    (function () {
+      "use strict";
+
+      const THREADS = 420;
+      const SEGMENTS = 12;
+      const MESSAGE_TEXT = "I love u my BSF Nousa";
+      const SPEEDS = [1, 1.75, 2.5];
+
+      // Unified background drift angle: bottom-left -> top-right (-38 degrees in screen coordinates)
+      const HEART_DRIFT_ANGLE = (-38 * Math.PI) / 180;
+      // Exact opposite angle for dot meteors: top-right -> bottom-left (+142 degrees)
+      const METEOR_ANGLE = HEART_DRIFT_ANGLE + Math.PI;
+
+      const bgHeartsCanvas = document.getElementById("bgHeartsCanvas");
+      const meteorsCanvas = document.getElementById("meteorsCanvas");
+      const canvas = document.getElementById("heartCanvas");
+      const replayBtn = document.getElementById("replayBtn");
+      const pauseBtn = document.getElementById("pauseBtn");
+      const pauseLabel = document.getElementById("pauseLabel");
+      const speedBtn = document.getElementById("speedBtn");
+      const speedLabel = document.getElementById("speedLabel");
+      const statusBox = document.getElementById("statusBox");
+
+      function showStatus(msg) {
+        if (!statusBox) return;
+        statusBox.textContent = msg;
+        statusBox.classList.remove("hidden");
+      }
+
+      if (!canvas || typeof canvas.getContext !== "function") {
+        showStatus("HTML5 Canvas is not supported in this browser.");
+        return;
+      }
+
+      const ctx = canvas.getContext("2d");
+      const bgCtx = bgHeartsCanvas ? bgHeartsCanvas.getContext("2d") : null;
+      const meteorCtx = meteorsCanvas ? meteorsCanvas.getContext("2d") : null;
+
+      if (!ctx || !bgCtx || !meteorCtx) {
+        showStatus("Unable to initialize 2D drawing contexts.");
+        return;
+      }
+
+      // Animation & layout state
+      let width = 0;
+      let height = 0;
+      let dpr = 1;
+      let heartScale = 14;
+      let heartCenterX = 0;
+      let heartCenterY = 0;
+
+      let threadData = [];
+      let bgHearts = [];
+      let meteors = [];
+      let meteorSpawnTimer = 0;
+      let elapsedTime = 0;
+
+      let drawnThreads = 0; // Fractional progress across [0, THREADS]
+      let isPaused = false;
+      let speedIndex = 0;
+      let textAlpha = 0;
+      let textOffsetY = 18;
+      let lastTimestamp = null;
+      let rafId = null;
+
+      /**
+       * Helper to size any canvas cleanly with devicePixelRatio sharpness.
+       */
+      function configureCanvasDpr(targetCanvas, targetCtx) {
+        targetCanvas.width = Math.max(1, Math.floor(width * dpr));
+        targetCanvas.height = Math.max(1, Math.floor(height * dpr));
+        targetCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      }
+
+      /**
+       * Computes the pink-to-deep-rose RGB color for normalized progress f in [0, 1].
+       */
+      function getPinkColor(f) {
+        const red = 255;
+        const green = Math.round((0.13 + 0.55 * (1 - f)) * 255);
+        const blue = Math.round((0.35 + 0.55 * (1 - f)) * 255);
+        return `rgb(${red}, ${green}, ${blue})`;
+      }
+
+      /**
+       * Pre-generates the 420 radial threads with randomized inner lengths and segment widths.
+       */
+      function generateThreads() {
+        threadData = [];
+        for (let i = 0; i < THREADS; i++) {
+          const f = i / THREADS;
+          const a = 2 * Math.PI * f;
+
+          // Mathematical parametric heart outline (y inverted for HTML5 Canvas coordinates)
+          const mx = 16 * Math.pow(Math.sin(a), 3);
+          const my = -(
+            13 * Math.cos(a) -
+            5 * Math.cos(2 * a) -
+            2 * Math.cos(3 * a) -
+            Math.cos(4 * a)
+          );
+
+          // Random inner length matching original Python uniform(0.15, 0.56)
+          const len = 0.15 + Math.random() * (0.56 - 0.15);
+          const x1 = mx * (1 - len);
+          const y1 = my * (1 - len);
+
+          const segments = [];
+          for (let j = 0; j < SEGMENTS; j++) {
+            const f1 = j / SEGMENTS;
+            const f2 = (j + 1) / SEGMENTS;
+
+            const xs1 = x1 + (mx - x1) * f1;
+            const ys1 = y1 + (my - y1) * f1;
+            const xs2 = x1 + (mx - x1) * f2;
+            const ys2 = y1 + (my - y1) * f2;
+
+            segments.push({
+              xs1,
+              ys1,
+              xs2,
+              ys2,
+              color: getPinkColor(f2),
+              lineWidth: 0.7 + Math.random() * 0.8
+            });
+          }
+
+          threadData.push(segments);
+        }
+      }
+
+      /**
+       * Creates a single translucent background pink heart with organic wobble parameters.
+       */
+      function createBgHeart(spawnAnywhere) {
+        const size = 10 + Math.random() * 26;
+        const margin = size * 2.5;
+        let x;
+        let y;
+
+        if (spawnAnywhere) {
+          x = -margin + Math.random() * (width + margin * 2);
+          y = -margin + Math.random() * (height + margin * 2);
+        } else if (Math.random() < 0.55) {
+          x = -margin + Math.random() * (width + margin);
+          y = height + margin * (0.4 + Math.random() * 0.8);
+        } else {
+          x = -margin * (0.4 + Math.random() * 0.8);
+          y = margin + Math.random() * (height + margin);
+        }
+
+        const pinkShades = [
+          "255, 105, 180",
+          "255, 133, 192",
+          "244, 114, 182",
+          "251, 113, 133"
+        ];
+
+        return {
+          x,
+          y,
+          size,
+          speed: 24 + Math.random() * 38,
+          alpha: 0.14 + Math.random() * 0.24,
+          colorRgb: pinkShades[Math.floor(Math.random() * pinkShades.length)],
+          baseRotation: -0.25 + Math.random() * 0.5,
+          swayAmp: 0.08 + Math.random() * 0.16,
+          swayFreq: 0.8 + Math.random() * 1.4,
+          wobbleAmp: 14 + Math.random() * 26,
+          wobbleFreq: 0.7 + Math.random() * 1.3,
+          phase: Math.random() * Math.PI * 2
+        };
+      }
+
+      /**
+       * Initializes responsive pool of floating background pink hearts.
+       */
+      function initBgHearts() {
+        const area = Math.max(1, width * height);
+        const count = Math.max(26, Math.min(68, Math.round(area / 26000)));
+        bgHearts = [];
+        for (let i = 0; i < count; i++) {
+          bgHearts.push(createBgHeart(true));
+        }
+      }
+
+      /**
+       * Draws a smooth heart silhouette on the background layer.
+       */
+      function drawSoftHeartShape(targetCtx, x, y, size, rotation, colorRgb, alpha) {
+        targetCtx.save();
+        targetCtx.translate(x, y);
+        targetCtx.rotate(rotation);
+        targetCtx.scale(size / 16, size / 16);
+
+        targetCtx.beginPath();
+        targetCtx.moveTo(0, -4);
+        targetCtx.bezierCurveTo(-7, -14, -18, -3, 0, 12);
+        targetCtx.bezierCurveTo(18, -3, 7, -14, 0, -4);
+        targetCtx.closePath();
+
+        targetCtx.fillStyle = `rgba(${colorRgb}, ${alpha.toFixed(3)})`;
+        targetCtx.fill();
+        targetCtx.restore();
+      }
+
+      /**
+       * Updates and renders Layer A (translucent drifting pink hearts).
+       */
+      function updateAndRenderBgHearts(dtSeconds) {
+        bgCtx.fillStyle = "#050507";
+        bgCtx.fillRect(0, 0, width, height);
+
+        const dirX = Math.cos(HEART_DRIFT_ANGLE);
+        const dirY = Math.sin(HEART_DRIFT_ANGLE);
+        const perpX = -dirY;
+        const perpY = dirX;
+
+        for (let i = 0; i < bgHearts.length; i++) {
+          const h = bgHearts[i];
+
+          if (dtSeconds > 0) {
+            h.x += dirX * h.speed * dtSeconds;
+            h.y += dirY * h.speed * dtSeconds;
+          }
+
+          const wobbleOffset = Math.sin(elapsedTime * h.wobbleFreq + h.phase) * h.wobbleAmp;
+          const renderX = h.x + perpX * wobbleOffset;
+          const renderY = h.y + perpY * wobbleOffset;
+          const renderRot = h.baseRotation + Math.sin(elapsedTime * h.swayFreq + h.phase) * h.swayAmp;
+
+          const margin = h.size * 3.2;
+          if (renderX > width + margin || renderY < -margin) {
+            bgHearts[i] = createBgHeart(false);
+            continue;
+          }
+
+          drawSoftHeartShape(bgCtx, renderX, renderY, h.size, renderRot, h.colorRgb, h.alpha);
+        }
+      }
+
+      /**
+       * Spawns a crisp glowing white dot meteor moving opposite to the background hearts.
+       */
+      function createDotMeteor(spawnMidScreen) {
+        const angleJitter = (Math.random() - 0.5) * 0.08;
+        const angle = METEOR_ANGLE + angleJitter;
+        const trailLength = 65 + Math.random() * 115;
+        let x;
+        let y;
+
+        if (spawnMidScreen) {
+          x = Math.random() * width;
+          y = Math.random() * height;
+        } else if (Math.random() < 0.58) {
+          x = width * 0.12 + Math.random() * (width * 1.15);
+          y = -30 - Math.random() * 60;
+        } else {
+          x = width + 30 + Math.random() * 60;
+          y = -40 + Math.random() * (height * 0.88);
+        }
+
+        return {
+          x,
+          y,
+          angle,
+          speed: 310 + Math.random() * 340,
+          trailLength,
+          headRadius: 1.5 + Math.random() * 1.6,
+          alpha: 0.65 + Math.random() * 0.35
+        };
+      }
+
+      /**
+       * Initializes active meteors so the sky feels alive immediately.
+       */
+      function initMeteors() {
+        meteors = [];
+        for (let i = 0; i < 6; i++) {
+          meteors.push(createDotMeteor(true));
+        }
+      }
+
+      /**
+       * Updates and renders Layer C (crisp white dot meteors with glowing trailing lines).
+       */
+      function updateAndRenderMeteors(dtSeconds) {
+        meteorCtx.clearRect(0, 0, width, height);
+
+        if (dtSeconds > 0) {
+          meteorSpawnTimer -= dtSeconds;
+          if (meteorSpawnTimer <= 0 && meteors.length < 18) {
+            meteors.push(createDotMeteor(false));
+            meteorSpawnTimer = 0.22 + Math.random() * 0.42;
+          }
+        }
+
+        for (let i = meteors.length - 1; i >= 0; i--) {
+          const m = meteors[i];
+          const vx = Math.cos(m.angle);
+          const vy = Math.sin(m.angle);
+
+          if (dtSeconds > 0) {
+            m.x += vx * m.speed * dtSeconds;
+            m.y += vy * m.speed * dtSeconds;
+          }
+
+          const tailX = m.x - vx * m.trailLength;
+          const tailY = m.y - vy * m.trailLength;
+
+          if (tailX < -80 || tailY > height + 80) {
+            meteors.splice(i, 1);
+            continue;
+          }
+
+          meteorCtx.save();
+
+          const trailGrad = meteorCtx.createLinearGradient(m.x, m.y, tailX, tailY);
+          trailGrad.addColorStop(0, `rgba(255, 255, 255, ${m.alpha.toFixed(3)})`);
+          trailGrad.addColorStop(0.35, `rgba(255, 255, 255, ${(m.alpha * 0.45).toFixed(3)})`);
+          trailGrad.addColorStop(1, "rgba(255, 255, 255, 0)");
+
+          meteorCtx.strokeStyle = trailGrad;
+          meteorCtx.lineWidth = Math.max(1.1, m.headRadius * 0.85);
+          meteorCtx.lineCap = "round";
+          meteorCtx.beginPath();
+          meteorCtx.moveTo(m.x, m.y);
+          meteorCtx.lineTo(tailX, tailY);
+          meteorCtx.stroke();
+
+          meteorCtx.shadowColor = "rgba(255, 255, 255, 0.95)";
+          meteorCtx.shadowBlur = 10;
+          meteorCtx.fillStyle = `rgba(255, 255, 255, ${Math.min(1, m.alpha + 0.1).toFixed(3)})`;
+          meteorCtx.beginPath();
+          meteorCtx.arc(m.x, m.y, m.headRadius, 0, Math.PI * 2);
+          meteorCtx.fill();
+
+          meteorCtx.restore();
+        }
+      }
+
+      /**
+       * Resizes all canvases to fill the viewport with devicePixelRatio scaling
+       * and recalculates heart scale and position so text stays cleanly above the heart.
+       */
+      function resizeCanvas() {
+        try {
+          dpr = Math.min(window.devicePixelRatio || 1, 2);
+          width = window.innerWidth || document.documentElement.clientWidth || 800;
+          height = window.innerHeight || document.documentElement.clientHeight || 600;
+
+          configureCanvasDpr(bgHeartsCanvas, bgCtx);
+          configureCanvasDpr(meteorsCanvas, meteorCtx);
+          configureCanvasDpr(canvas, ctx);
+
+          // Parametric X spans [-16, 16] (width 32), Y spans [-17, 13] (height ~30)
+          const usableW = width * 0.78;
+          const usableH = height * 0.56;
+          heartScale = Math.max(6, Math.min(usableW / 32, usableH / 30, 22));
+
+          heartCenterX = width / 2;
+          heartCenterY = height * 0.56;
+        } catch (err) {
+          showStatus("Error resizing canvas.");
+        }
+      }
+
+      /**
+       * Draws a single thread up to `segmentCount` segments.
+       */
+      function drawThread(segments, segmentCount) {
+        const limit = Math.min(segments.length, segmentCount);
+        for (let j = 0; j < limit; j++) {
+          const seg = segments[j];
+          ctx.beginPath();
+          ctx.strokeStyle = seg.color;
+          ctx.lineWidth = seg.lineWidth;
+          ctx.lineCap = "round";
+          ctx.moveTo(heartCenterX + seg.xs1 * heartScale, heartCenterY + seg.ys1 * heartScale);
+          ctx.lineTo(heartCenterX + seg.xs2 * heartScale, heartCenterY + seg.ys2 * heartScale);
+          ctx.stroke();
+        }
+      }
+
+      /**
+       * Renders the centered message "I love u my BSF Nousa" directly above the heart.
+       */
+      function drawTitleText() {
+        if (textAlpha <= 0.005) return;
+
+        // Top lobes of parametric heart sit near y = -13 * heartScale
+        const heartTopY = heartCenterY - 13 * heartScale;
+        const textY = Math.max(44, heartTopY - Math.max(24, heartScale * 1.45)) + textOffsetY;
+        const fontSize = Math.round(Math.max(20, Math.min(width * 0.062, heartScale * 1.95, 42)));
+
+        ctx.save();
+        ctx.globalAlpha = Math.min(1, Math.max(0, textAlpha));
+        ctx.font = `700 ${fontSize}px Inter, system-ui, -apple-system, sans-serif`;
+        ctx.textAlign = "center";
+        ctx.textBaseline = "bottom";
+
+        // Soft glowing halo behind crisp white text
+        ctx.shadowColor = "rgba(255, 105, 180, 0.55)";
+        ctx.shadowBlur = 18;
+        ctx.fillStyle = "#ffffff";
+        ctx.fillText(MESSAGE_TEXT, heartCenterX, textY);
+
+        ctx.shadowBlur = 0;
+        ctx.fillText(MESSAGE_TEXT, heartCenterX, textY);
+        ctx.restore();
+      }
+
+      /**
+       * Renders a full frame of the progressive heart threads and title text.
+       */
+      function renderFrame() {
+        ctx.clearRect(0, 0, width, height);
+
+        const completeCount = Math.floor(drawnThreads);
+        const partialRemainder = drawnThreads - completeCount;
+
+        for (let i = 0; i < completeCount && i < threadData.length; i++) {
+          drawThread(threadData[i], SEGMENTS);
+        }
+
+        if (completeCount < threadData.length && partialRemainder > 0) {
+          const partialSegments = Math.max(1, Math.ceil(partialRemainder * SEGMENTS));
+          drawThread(threadData[completeCount], partialSegments);
+        }
+
+        drawTitleText();
+      }
+
+      /**
+       * Main animation loop driven by requestAnimationFrame.
+       */
+      function animate(timestamp) {
+        try {
+          if (lastTimestamp === null) {
+            lastTimestamp = timestamp;
+          }
+          const dtSeconds = Math.min(0.05, Math.max(0, (timestamp - lastTimestamp) / 1000));
+          lastTimestamp = timestamp;
+
+          const speedMultiplier = SPEEDS[speedIndex] || 1;
+          const activeDt = isPaused ? 0 : dtSeconds * speedMultiplier;
+
+          if (!isPaused) {
+            elapsedTime += activeDt;
+            const threadsPerSecond = 130 * speedMultiplier;
+
+            if (drawnThreads < THREADS) {
+              drawnThreads = Math.min(THREADS, drawnThreads + threadsPerSecond * dtSeconds);
+            }
+
+            const completionRatio = drawnThreads / THREADS;
+            if (completionRatio >= 0.85) {
+              const fadeRate = 1.35 * speedMultiplier;
+              textAlpha = Math.min(1, textAlpha + fadeRate * dtSeconds);
+              textOffsetY = Math.max(0, textOffsetY - 42 * speedMultiplier * dtSeconds);
+            }
+          }
+
+          updateAndRenderBgHearts(activeDt);
+          updateAndRenderMeteors(activeDt);
+          renderFrame();
+        } catch (err) {
+          showStatus("Animation frame error occurred.");
+        }
+
+        rafId = window.requestAnimationFrame(animate);
+      }
+
+      /**
+       * Resets and replays the animation from the beginning.
+       */
+      function replayAnimation() {
+        drawnThreads = 0;
+        textAlpha = 0;
+        textOffsetY = 18;
+        isPaused = false;
+        if (pauseLabel) pauseLabel.textContent = "Pause";
+        lastTimestamp = null;
+        generateThreads();
+        updateAndRenderBgHearts(0);
+        updateAndRenderMeteors(0);
+        renderFrame();
+      }
+
+      /**
+       * Toggles pause/resume state.
+       */
+      function togglePause() {
+        isPaused = !isPaused;
+        if (pauseLabel) {
+          pauseLabel.textContent = isPaused ? "Resume" : "Pause";
+        }
+        if (!isPaused) {
+          lastTimestamp = null;
+        }
+      }
+
+      /**
+       * Cycles through available playback speeds.
+       */
+      function cycleSpeed() {
+        speedIndex = (speedIndex + 1) % SPEEDS.length;
+        if (speedLabel) {
+          speedLabel.textContent = `${SPEEDS[speedIndex]}x`;
+        }
+      }
+
+      // Bind interactive button and keyboard events
+      if (replayBtn) replayBtn.addEventListener("click", replayAnimation);
+      if (pauseBtn) pauseBtn.addEventListener("click", togglePause);
+      if (speedBtn) speedBtn.addEventListener("click", cycleSpeed);
+
+      window.addEventListener("resize", () => {
+        resizeCanvas();
+        if (bgHearts.length === 0) initBgHearts();
+        updateAndRenderBgHearts(0);
+        updateAndRenderMeteors(0);
+        renderFrame();
+      });
+
+      window.addEventListener("keydown", (event) => {
+        if (event.code === "Space") {
+          event.preventDefault();
+          togglePause();
+        } else if (event.key === "r" || event.key === "R") {
+          replayAnimation();
+        }
+      });
+
+      // Initialize immediately if DOM is already loaded, or on load
+      function initApp() {
+        resizeCanvas();
+        generateThreads();
+        initBgHearts();
+        initMeteors();
+        updateAndRenderBgHearts(0);
+        updateAndRenderMeteors(0);
+        renderFrame();
+        if (rafId !== null) {
+          window.cancelAnimationFrame(rafId);
+        }
+        rafId = window.requestAnimationFrame(animate);
+      }
+
+      if (document.readyState === "complete") {
+        initApp();
+      } else {
+        window.addEventListener("load", initApp);
+      }
+    })();
+  </script>
+</body>
+</html>
